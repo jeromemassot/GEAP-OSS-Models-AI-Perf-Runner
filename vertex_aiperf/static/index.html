@@ -325,7 +325,7 @@
                     type="search"
                     id="past-runs-search-input"
                     class="runs-search-input"
-                    placeholder="Filter by run name, model, or dataset..."
+                    placeholder="Filter by run name, model, dataset, or backend..."
                     aria-label="Filter past runs"
                   />
                   <button type="button" class="btn btn-ghost" id="select-latest-run-btn">
@@ -340,6 +340,73 @@
                   <button type="button" class="btn btn-secondary" id="refresh-past-runs-btn">
                     Refresh
                   </button>
+                </div>
+              </div>
+
+              <!-- Backend Metadata Filters Accordion (10 backend fields from geap_run_metadata.json) -->
+              <div class="backend-filters-accordion" role="region" aria-label="Backend metadata filters">
+                <div class="backend-filters-accordion-header">
+                  <button
+                    type="button"
+                    class="backend-filters-accordion-trigger"
+                    id="toggle-backend-filters-btn"
+                    aria-expanded="false"
+                    aria-controls="backend-filters-panel"
+                  >
+                    <svg class="accordion-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M6 8l4 4 4-4" />
+                    </svg>
+                    <span class="backend-filters-title">Filter by Backend Metadata</span>
+                    <span id="backend-filters-active-badge" class="filter-count-badge hidden">0</span>
+                    <span id="backend-filters-match-count" class="backend-filters-match-count"></span>
+                  </button>
+                  <button type="button" class="btn btn-ghost hidden" id="reset-backend-filters-btn">
+                    Reset Filters
+                  </button>
+                </div>
+                <div id="backend-filters-panel" class="backend-filters-body hidden" hidden>
+                  <div class="backend-filters-grid">
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">Machine Type (id)</span>
+                      <div id="filter-backend-id" class="multi-filter" data-filter-key="id"></div>
+                    </div>
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">Series</span>
+                      <div id="filter-backend-series" class="multi-filter" data-filter-key="series"></div>
+                    </div>
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">Family</span>
+                      <div id="filter-backend-family" class="multi-filter" data-filter-key="family"></div>
+                    </div>
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">Chip Name</span>
+                      <div id="filter-backend-chip-name" class="multi-filter" data-filter-key="chip_name"></div>
+                    </div>
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">Accelerator Type</span>
+                      <div id="filter-backend-accelerator-type" class="multi-filter" data-filter-key="accelerator_type"></div>
+                    </div>
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">Accelerator Count</span>
+                      <div id="filter-backend-accelerator-count" class="multi-filter" data-filter-key="accelerator_count"></div>
+                    </div>
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">VRAM (GB)</span>
+                      <div id="filter-backend-vram-gb" class="multi-filter" data-filter-key="vram_gb"></div>
+                    </div>
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">Hourly Cost (USD)</span>
+                      <div id="filter-backend-hourly-cost" class="multi-filter" data-filter-key="hourly_cost_usd"></div>
+                    </div>
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">Memory Bandwidth (GB/s)</span>
+                      <div id="filter-backend-memory-bandwidth" class="multi-filter" data-filter-key="memory_bandwidth_gb_s"></div>
+                    </div>
+                    <div class="backend-filter-field">
+                      <span class="backend-filter-label">Description</span>
+                      <div id="filter-backend-description" class="multi-filter" data-filter-key="description"></div>
+                    </div>
+                  </div>
                 </div>
               </div>
 

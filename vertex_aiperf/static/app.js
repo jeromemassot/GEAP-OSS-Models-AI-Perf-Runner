@@ -93,6 +93,21 @@ const els = {
 
   artifactsFolderCaption: document.getElementById("artifacts-folder-caption"),
   pastRunsSearchInput: document.getElementById("past-runs-search-input"),
+  toggleBackendFiltersBtn: document.getElementById("toggle-backend-filters-btn"),
+  backendFiltersActiveBadge: document.getElementById("backend-filters-active-badge"),
+  backendFiltersPanel: document.getElementById("backend-filters-panel"),
+  backendFiltersMatchCount: document.getElementById("backend-filters-match-count"),
+  resetBackendFiltersBtn: document.getElementById("reset-backend-filters-btn"),
+  filterBackendId: document.getElementById("filter-backend-id"),
+  filterBackendSeries: document.getElementById("filter-backend-series"),
+  filterBackendFamily: document.getElementById("filter-backend-family"),
+  filterBackendChipName: document.getElementById("filter-backend-chip-name"),
+  filterBackendAcceleratorType: document.getElementById("filter-backend-accelerator-type"),
+  filterBackendAcceleratorCount: document.getElementById("filter-backend-accelerator-count"),
+  filterBackendVramGb: document.getElementById("filter-backend-vram-gb"),
+  filterBackendHourlyCost: document.getElementById("filter-backend-hourly-cost"),
+  filterBackendMemoryBandwidth: document.getElementById("filter-backend-memory-bandwidth"),
+  filterBackendDescription: document.getElementById("filter-backend-description"),
   selectLatestRunBtn: document.getElementById("select-latest-run-btn"),
   selectAllRunsBtn: document.getElementById("select-all-runs-btn"),
   clearRunsSelectionBtn: document.getElementById("clear-runs-selection-btn"),
@@ -1143,16 +1158,207 @@ async function loadPastArtifactRuns(forceClearRecordsCache = false) {
   }
 }
 
+const BACKEND_FILTER_DEFS = [
+  { key: "id", elKey: "filterBackendId", numeric: false, format: (v) => String(v) },
+  { key: "series", elKey: "filterBackendSeries", numeric: false, format: (v) => String(v) },
+  { key: "family", elKey: "filterBackendFamily", numeric: false, format: (v) => String(v) },
+  { key: "chip_name", elKey: "filterBackendChipName", numeric: false, format: (v) => String(v) },
+  { key: "accelerator_type", elKey: "filterBackendAcceleratorType", numeric: false, format: (v) => String(v) },
+  { key: "accelerator_count", elKey: "filterBackendAcceleratorCount", numeric: true, format: (v) => `${v}x` },
+  { key: "vram_gb", elKey: "filterBackendVramGb", numeric: true, format: (v) => `${v} GB` },
+  { key: "hourly_cost_usd", elKey: "filterBackendHourlyCost", numeric: true, format: (v) => `$${Number(v).toFixed(2)}/hr` },
+  { key: "memory_bandwidth_gb_s", elKey: "filterBackendMemoryBandwidth", numeric: true, format: (v) => `${Number(v).toLocaleString("en-US")} GB/s` },
+  { key: "description", elKey: "filterBackendDescription", numeric: false, format: (v) => truncateLabel(String(v), 48) },
+];
+
+const activeBackendFilters = new Map(); // filterKey -> Set<string>
+let openBackendFilterKey = null;
+
+function getSelectedFilterSet(key) {
+  let set = activeBackendFilters.get(key);
+  if (!set) {
+    set = new Set();
+    activeBackendFilters.set(key, set);
+  }
+  return set;
+}
+
+function getActiveBackendFilterCount() {
+  let total = 0;
+  for (const set of activeBackendFilters.values()) {
+    total += set.size;
+  }
+  return total;
+}
+
+function closeOpenBackendFilterMenu() {
+  if (!openBackendFilterKey) return;
+  openBackendFilterKey = null;
+  for (const def of BACKEND_FILTER_DEFS) {
+    const container = els[def.elKey];
+    if (!container) continue;
+    container.classList.remove("open");
+    const menu = container.querySelector(".multi-filter-menu");
+    if (menu) menu.classList.add("hidden");
+    const trigger = container.querySelector(".multi-filter-trigger");
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
+  }
+}
+
+function populateBackendFilterOptions() {
+  for (const def of BACKEND_FILTER_DEFS) {
+    const container = els[def.elKey];
+    if (!container) continue;
+
+    const counts = new Map();
+    for (const run of pastArtifactRuns) {
+      const b = run.backend;
+      if (!b || b[def.key] === null || b[def.key] === undefined || b[def.key] === "") {
+        continue;
+      }
+      const rawKey = String(b[def.key]);
+      counts.set(rawKey, (counts.get(rawKey) || 0) + 1);
+    }
+
+    const sortedKeys = [...counts.keys()].sort((a, b) => {
+      if (def.numeric) {
+        return Number(a) - Number(b);
+      }
+      return a.localeCompare(b);
+    });
+
+    const selectedSet = getSelectedFilterSet(def.key);
+    for (const val of [...selectedSet]) {
+      if (!counts.has(val)) {
+        selectedSet.delete(val);
+      }
+    }
+
+    const isOpen = openBackendFilterKey === def.key && sortedKeys.length > 0;
+    const isActive = selectedSet.size > 0;
+    let triggerText = "All";
+    if (selectedSet.size === 1) {
+      triggerText = def.format([...selectedSet][0]);
+    } else if (selectedSet.size > 1) {
+      triggerText = `${selectedSet.size} selected`;
+    }
+
+    const optionsHtml = sortedKeys
+      .map((k) => {
+        const checked = selectedSet.has(k);
+        return `
+          <label class="multi-filter-option" title="${escapeHtml(k)}">
+            <span class="multi-filter-option-left">
+              <input type="checkbox" value="${escapeHtml(k)}" ${checked ? "checked" : ""} />
+              <span class="multi-filter-option-label">${escapeHtml(def.format(k))}</span>
+            </span>
+            <span class="multi-filter-option-count">${counts.get(k)}</span>
+          </label>`;
+      })
+      .join("");
+
+    container.classList.toggle("open", isOpen);
+    container.innerHTML = `
+      <button
+        type="button"
+        class="multi-filter-trigger ${isActive ? "filter-active" : ""}"
+        aria-haspopup="listbox"
+        aria-expanded="${isOpen ? "true" : "false"}"
+        ${sortedKeys.length === 0 ? "disabled" : ""}
+      >
+        <span class="multi-filter-trigger-text">${escapeHtml(triggerText)}</span>
+        <span class="multi-filter-caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="multi-filter-menu ${isOpen ? "" : "hidden"}" role="listbox" aria-multiselectable="true">
+        <div class="multi-filter-menu-header">
+          <span>${isActive ? `${selectedSet.size} selected` : "Select one or more"}</span>
+          ${isActive ? '<button type="button" class="multi-filter-clear-btn">Clear</button>' : ""}
+        </div>
+        ${optionsHtml}
+      </div>`;
+
+    const trigger = container.querySelector(".multi-filter-trigger");
+    if (trigger) {
+      trigger.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const nextOpen = openBackendFilterKey === def.key ? null : def.key;
+        closeOpenBackendFilterMenu();
+        if (nextOpen) {
+          openBackendFilterKey = nextOpen;
+          container.classList.add("open");
+          const menu = container.querySelector(".multi-filter-menu");
+          if (menu) menu.classList.remove("hidden");
+          trigger.setAttribute("aria-expanded", "true");
+        }
+      });
+    }
+
+    const menu = container.querySelector(".multi-filter-menu");
+    if (menu) {
+      menu.addEventListener("click", (e) => e.stopPropagation());
+    }
+
+    const clearBtn = container.querySelector(".multi-filter-clear-btn");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        selectedSet.clear();
+        renderRunSelectorList();
+      });
+    }
+
+    container.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+      cb.addEventListener("change", () => {
+        if (cb.checked) {
+          selectedSet.add(cb.value);
+        } else {
+          selectedSet.delete(cb.value);
+        }
+        renderRunSelectorList();
+      });
+    });
+  }
+
+  const activeCount = getActiveBackendFilterCount();
+  els.backendFiltersActiveBadge.textContent = String(activeCount);
+  els.backendFiltersActiveBadge.classList.toggle("hidden", activeCount === 0);
+  els.resetBackendFiltersBtn.classList.toggle("hidden", activeCount === 0);
+}
+
+function runMatchesBackendFilters(run) {
+  for (const def of BACKEND_FILTER_DEFS) {
+    const selectedSet = activeBackendFilters.get(def.key);
+    if (!selectedSet || selectedSet.size === 0) continue;
+    const b = run.backend;
+    if (!b || b[def.key] === null || b[def.key] === undefined || !selectedSet.has(String(b[def.key]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function getFilteredArtifactRuns() {
   const q = (els.pastRunsSearchInput.value || "").trim().toLowerCase();
-  if (!q) return pastArtifactRuns;
   return pastArtifactRuns.filter((r) => {
+    if (!runMatchesBackendFilters(r)) return false;
+    if (!q) return true;
+    const b = r.backend || {};
     const hay = [
       r.run_id,
       r.model,
       r.dataset,
       r.concurrency ? `c=${r.concurrency}` : "",
       r.incomplete_reason,
+      b.id,
+      b.series,
+      b.family,
+      b.chip_name,
+      b.accelerator_type,
+      b.accelerator_count !== undefined && b.accelerator_count !== null ? `${b.accelerator_count}x` : "",
+      b.vram_gb !== undefined && b.vram_gb !== null ? `${b.vram_gb}gb` : "",
+      b.hourly_cost_usd !== undefined && b.hourly_cost_usd !== null ? `$${b.hourly_cost_usd}` : "",
+      b.memory_bandwidth_gb_s !== undefined && b.memory_bandwidth_gb_s !== null ? `${b.memory_bandwidth_gb_s}gb/s` : "",
+      b.description,
     ]
       .filter(Boolean)
       .join(" ")
@@ -1166,10 +1372,17 @@ function getFilteredRunsWithMetrics() {
 }
 
 function renderRunSelectorList() {
+  populateBackendFilterOptions();
   const incompleteRuns = pastArtifactRuns.filter((r) => !r.has_metrics);
   const filteredAll = getFilteredArtifactRuns();
   const selectedRuns = getSelectedRunsOrdered();
   const colorMap = getRunColorMap(selectedRuns);
+
+  const runsWithBackend = pastArtifactRuns.filter((r) => Boolean(r.backend)).length;
+  els.backendFiltersMatchCount.textContent =
+    pastArtifactRuns.length === 0
+      ? ""
+      : `Showing ${filteredAll.length} of ${pastArtifactRuns.length} runs (${runsWithBackend} with backend metadata)`;
 
   if (incompleteRuns.length > 0) {
     els.pastRunsIncompleteNote.textContent =
@@ -1186,7 +1399,7 @@ function renderRunSelectorList() {
 
   if (filteredAll.length === 0) {
     els.pastRunsSelectorList.innerHTML =
-      `<div class="incomplete-runs-note">No runs match filter "${escapeHtml(els.pastRunsSearchInput.value)}".</div>`;
+      `<div class="incomplete-runs-note">No runs match the active search / backend filters.</div>`;
     return;
   }
 
@@ -2648,6 +2861,28 @@ orderedTabBtns.forEach((tabEl, idx) => {
 });
 
 els.pastRunsSearchInput.addEventListener("input", () => renderRunSelectorList());
+
+els.toggleBackendFiltersBtn.addEventListener("click", () => {
+  const isHidden = els.backendFiltersPanel.classList.toggle("hidden");
+  els.backendFiltersPanel.hidden = isHidden;
+  els.toggleBackendFiltersBtn.setAttribute("aria-expanded", isHidden ? "false" : "true");
+  if (isHidden) {
+    closeOpenBackendFilterMenu();
+  }
+});
+
+els.resetBackendFiltersBtn.addEventListener("click", () => {
+  activeBackendFilters.clear();
+  closeOpenBackendFilterMenu();
+  renderRunSelectorList();
+});
+
+document.addEventListener("click", () => closeOpenBackendFilterMenu());
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeOpenBackendFilterMenu();
+  }
+});
 
 els.selectLatestRunBtn.addEventListener("click", () => {
   const valid = pastArtifactRuns.filter((r) => r.has_metrics);

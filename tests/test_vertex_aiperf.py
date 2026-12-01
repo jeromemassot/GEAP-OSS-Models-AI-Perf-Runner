@@ -476,6 +476,19 @@ class TestEndToEndGoogleAccountAIPerf(unittest.TestCase):
             self.assertIn('id="tab-panel-output"', html_page)
             self.assertIn('id="tab-panel-results"', html_page)
             self.assertIn('id="past-runs-selector-list"', html_page)
+            for backend_filter_id in (
+                "filter-backend-id",
+                "filter-backend-series",
+                "filter-backend-family",
+                "filter-backend-chip-name",
+                "filter-backend-accelerator-type",
+                "filter-backend-accelerator-count",
+                "filter-backend-vram-gb",
+                "filter-backend-hourly-cost",
+                "filter-backend-memory-bandwidth",
+                "filter-backend-description",
+            ):
+                self.assertIn(f'id="{backend_filter_id}"', html_page)
             self.assertIn('id="comparison-table-wrapper"', html_page)
             self.assertIn('id="results-charts-grid"', html_page)
             self.assertIn('id="backend-select"', html_page)
