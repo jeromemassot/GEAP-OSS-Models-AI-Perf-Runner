@@ -4,6 +4,7 @@
   <img src="https://img.shields.io/badge/Python_3.13-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/NVIDIA_AIPerf-76B900?style=for-the-badge&logo=nvidia&logoColor=white" alt="NVIDIA AIPerf" />
   <img src="https://img.shields.io/badge/Vertex_AI-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white" alt="Google Cloud Vertex AI" />
+  <img src="https://img.shields.io/badge/Gemini_4_Hydrogen-1A73E8?style=for-the-badge&logo=googlegemini&logoColor=white" alt="Gemini 4 Hydrogen" />
   <img src="https://img.shields.io/badge/Google_OAuth_2.0_PKCE-EA4335?style=for-the-badge&logo=google&logoColor=white" alt="Google OAuth 2.0 PKCE" />
   <img src="https://img.shields.io/badge/Hugging_Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black" alt="Hugging Face" />
   <img src="https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
@@ -37,7 +38,7 @@ Lightweight Web & CLI wrapper for running **NVIDIA AIPerf** (`aiperf`) LLM perfo
 - **Verbatim AIPerf Output & Generated Files Export**:
   - Dedicated **AIPerf Output** tab streaming `aiperf`'s exact ASCII/Unicode console output and formatted layout live over SSE, listing all generated files, and providing one-click download of all generated artifacts in a single `.zip` archive.
 - **Past Runs & Side-by-Side Metrics Analysis (`artifacts/`)**:
-  - Dedicated **Past Runs & Metrics** tab that automatically discovers historical runs inside `artifacts/` (parsing `profile_export_aiperf.json`, `profile_export_aiperf.csv` fallback, nested sweep folders, and per-request `profile_export.jsonl` traces, while flagging cancelled/incomplete log-only runs).
+  - Dedicated **Past Runs & Metrics** tab that automatically discovers historical runs inside `artifacts/` (parsing `profile_export_aiperf.json`, `profile_export_aiperf.csv` fallback, nested sweep folders, and per-request `profile_export.jsonl` traces, while flagging cancelled/incomplete log-only runs), with a collapsible **Filter by Backend Metadata** accordion supporting multi-select filtering across all 10 backend attributes (`id`, `series`, `family`, `chip_name`, `accelerator_type`, `accelerator_count`, `vram_gb`, `hourly_cost_usd`, `memory_bandwidth_gb_s`, and `description`).
   - **Single-Run Analysis**: Select one run to inspect KPI tiles, an interactive SVG **Latency Percentile Spread** (`p25–p75` IQR, `p50` median, `avg`, `p90`/`p99` tail markers), **Prefill (`TTFT`) vs. Decode Time Composition**, **Per-Request Latency Histograms & Token-Length Scaling Scatter Plots**, and a full statistical table (`avg`, `p50`, `p90`, `p95`, `p99`, `min`, `max`, `std`).
 
     ![Single-Run Analysis — Latency Percentile Spread & Prefill vs. Decode Composition](public/readme_illustration_2.png)
@@ -45,6 +46,8 @@ Lightweight Web & CLI wrapper for running **NVIDIA AIPerf** (`aiperf`) LLM perfo
   - **Multi-Run Comparison**: Select two or more runs to compare metrics side-by-side at any statistic (`avg`, `p50`, `p90`, `p95`, `p99`, `min`, `max`) with **Grouped Latency & Throughput Bar Charts**, **Tail-Latency Percentile Curves (`p10` → `p99`)**, a **Throughput vs. Latency Pareto Frontier** plot, configurable **Baseline** `% Δ` improvement/regression badges, category filters, per-run `.zip` downloads, and one-click **Export CSV**.
 
     ![Multi-Run Comparison — Side-by-Side Latency & Throughput Comparison](public/readme_illustration_3.png)
+
+  - **Gemini 4 Hydrogen Metrics Assistant (`gemini-4-hydrogen`)**: Click **Ask Gemini 4 Hydrogen** in the **Past Runs & Metrics** tab to open a docked side-drawer chatbot grounded in the exact runs, filters, backend hardware specs, and metrics currently displayed. Streams answers over SSE via Vertex AI (`v1beta1`), supports `LOW` / `MEDIUM` / `HIGH` / `XHIGH` thinking levels, preserves multi-turn `thoughtSignature`, and helps diagnose latency/throughput bottlenecks and GPU cost-per-token trade-offs.
 
 ## Quick Start
 
@@ -62,6 +65,9 @@ Create `.env` (ignored by Git):
 ```ini
 GOOGLE_OAUTH_CLIENT_ID=your-oauth-client-id.apps.googleusercontent.com
 GOOGLE_OAUTH_CLIENT_SECRET=your-oauth-client-secret
+# Optional defaults for the Gemini 4 Hydrogen chatbot in Past Runs & Metrics
+GOOGLE_CLOUD_PROJECT=your-gcp-project-id
+GEMINI_LOCATION=global
 ```
 
 *(You can create an OAuth 2.0 Client ID of type **Desktop app** in the Google Cloud Console under **APIs & Services → Credentials**.)*
@@ -75,7 +81,8 @@ GOOGLE_OAUTH_CLIENT_SECRET=your-oauth-client-secret
 Open **http://localhost:8080** in your browser:
 1. Click **Sign in with Google** (and optionally **Verify Token**).
 2. In the **Configuration** tab, enter your `aiperf profile ...` command (replacing `YOUR-PROJECT-NUMBER` and `YOUR-ENDPOINT-ID` with your deployed Vertex AI endpoint), optionally select your **Backend** (e.g. `a3-highgpu-8g`) and **Run Name**, and click **Run AIPerf Benchmark** to stream live output in the **AIPerf Output** tab.
-3. Open the **Past Runs & Metrics** tab to analyze a single run or select multiple runs from `artifacts/` for side-by-side comparison, interactive latency/throughput/Pareto charts, and CSV export.
+3. Open the **Past Runs & Metrics** tab to filter runs by backend metadata, analyze a single run, or select multiple runs from `artifacts/` for side-by-side comparison, interactive latency/throughput/Pareto charts, and CSV export.
+4. Click **Ask Gemini 4 Hydrogen** in the **Past Runs & Metrics** toolbar to chat with Gemini (`gemini-4-hydrogen`) about the runs and metrics currently displayed (uses your signed-in Google OAuth 2.0 token automatically; configure the GCP Project ID and `global` / `us` / `eu` location in `.env` or via the chat `⚙` settings icon).
 
 ### 3. Run via Terminal CLI Wrapper (Optional)
 

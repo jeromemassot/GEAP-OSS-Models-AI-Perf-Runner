@@ -955,5 +955,215 @@ class TestEndpointBackendAutoDetection(unittest.TestCase):
             t.join(timeout=3.0)
 
 
+class TestGeminiHydrogenChat(unittest.TestCase):
+    """Tests Gemini 4 Hydrogen streaming chat endpoint, payload compliance, and error handling."""
+
+    def test_gemini_4_hydrogen_endpoint_hostnames(self) -> None:
+        from vertex_aiperf.gemini_chat import resolve_gemini_endpoint_url
+
+        self.assertTrue(
+            resolve_gemini_endpoint_url(project="my-proj", location="global").startswith(
+                "https://aiplatform.googleapis.com/v1beta1/projects/my-proj/locations/global/"
+            )
+        )
+        self.assertTrue(
+            resolve_gemini_endpoint_url(project="my-proj", location="us").startswith(
+                "https://aiplatform.us.rep.googleapis.com/v1beta1/projects/my-proj/locations/us/"
+            )
+        )
+        self.assertTrue(
+            resolve_gemini_endpoint_url(project="my-proj", location="eu").startswith(
+                "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/my-proj/locations/eu/"
+            )
+        )
+
+    def test_gemini_4_hydrogen_streaming_payload_and_errors(self) -> None:
+        captured_requests: list[dict[str, object]] = []
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+        mock_port: list[int] = []
+
+        async def handle_gemini_stream(request: web.Request) -> web.StreamResponse:
+            body = await request.json()
+            captured_requests.append(
+                {
+                    "path": request.path,
+                    "query": request.query_string,
+                    "auth": request.headers.get("Authorization", ""),
+                    "quota_proj": request.headers.get("X-Goog-User-Project", ""),
+                    "body": body,
+                }
+            )
+            resp = web.StreamResponse(
+                status=200,
+                headers={"Content-Type": "text/event-stream"},
+            )
+            await resp.prepare(request)
+            events = [
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"text": "Internal reasoning", "thought": True, "thoughtSignature": "sig-abc-123"},
+                                ],
+                            }
+                        }
+                    ]
+                },
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [{"text": "TTFT is **176.87 ms** "}],
+                            }
+                        }
+                    ]
+                },
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [{"text": "on `g4-standard-48`.", "thoughtSignature": "sig-final-999"}],
+                            }
+                        }
+                    ],
+                    "usageMetadata": {"promptTokenCount": 420, "candidatesTokenCount": 18},
+                },
+            ]
+            for ev in events:
+                await resp.write(f"data: {json.dumps(ev)}\n\n".encode("utf-8"))
+            await resp.write_eof()
+            return resp
+
+        async def boot() -> None:
+            app = web.Application()
+            app.router.add_post(
+                "/v1beta1/projects/123456789012/locations/global/publishers/google/models/gemini-4-hydrogen:streamGenerateContent",
+                handle_gemini_stream,
+            )
+            runner = web.AppRunner(app, access_log=None)
+            await runner.setup()
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            mock_port.append(site._server.sockets[0].getsockname()[1])
+            ready.set()
+
+        def run_loop() -> None:
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(boot())
+            loop.run_forever()
+
+        t = threading.Thread(target=run_loop, daemon=True)
+        t.start()
+        ready.wait(timeout=5.0)
+        base_url = f"http://127.0.0.1:{mock_port[0]}"
+
+        try:
+            with MockGoogleOAuth2Server(
+                minted_access_token="mock-gemini-oauth-token-42"
+            ) as oauth_srv, tempfile.TemporaryDirectory() as tmpdir:
+                auth_mgr = GoogleAuthManager(
+                    auth_uri=oauth_srv.auth_uri,
+                    token_uri=oauth_srv.token_uri,
+                    tokeninfo_uri=oauth_srv.tokeninfo_uri,
+                    userinfo_uri=oauth_srv.userinfo_uri,
+                    persist_session=False,
+                )
+                mgr = RunManager(base_runs_dir=Path(tmpdir), auth_manager=auth_mgr)
+                app = create_app(mgr, vertex_api_base_url=base_url)
+
+                with TestClient(app) as client:
+                    # 1. Config endpoint returns gemini-4-hydrogen defaults
+                    cfg = client.get("/api/chat/config").json()
+                    self.assertEqual(cfg["model"], "gemini-4-hydrogen")
+                    self.assertEqual(cfg["thinking_levels"], ["LOW", "MEDIUM", "HIGH", "XHIGH"])
+                    self.assertEqual(cfg["locations"], ["global", "us", "eu"])
+
+                    # 2. Unauthenticated returns 401
+                    unauth = client.post(
+                        "/api/chat/stream",
+                        json={"messages": [{"role": "user", "text": "Explain TTFT"}], "project": "123456789012"},
+                    )
+                    self.assertEqual(unauth.status_code, 401)
+
+                    # Sign in
+                    _, state = auth_mgr.start_oauth_flow(redirect_uri="http://localhost:8080/", client_id="cid")
+                    oauth_srv.expected_code_challenge = None
+                    auth_mgr.complete_oauth_flow(state=state, code="4/ok")
+
+                    # 3. Invalid thinking level ("MINIMAL") rejected with 422
+                    bad_think = client.post(
+                        "/api/chat/stream",
+                        json={
+                            "messages": [{"role": "user", "text": "Hi"}],
+                            "project": "123456789012",
+                            "thinking_level": "MINIMAL",
+                        },
+                    )
+                    self.assertEqual(bad_think.status_code, 422)
+
+                    # 4. Valid streaming call forwards deltas, hides internal thoughts, and preserves thoughtSignature
+                    ctx_snapshot = {
+                        "view_mode": "single_run",
+                        "active_statistic": "avg",
+                        "selected_runs": [
+                            {
+                                "run_id": "qwen-g4-run",
+                                "backend": {"id": "g4-standard-48", "hourly_cost_usd": 1.30},
+                                "metrics": [{"tag": "time_to_first_token", "stats": {"avg": 176.87}}],
+                            }
+                        ],
+                    }
+                    stream_res = client.post(
+                        "/api/chat/stream",
+                        json={
+                            "messages": [{"role": "user", "text": "Explain TTFT for this run"}],
+                            "context": ctx_snapshot,
+                            "project": "123456789012",
+                            "location": "global",
+                            "thinking_level": "MEDIUM",
+                        },
+                    )
+                    self.assertEqual(stream_res.status_code, 200)
+                    events = [
+                        json.loads(line[5:].strip())
+                        for line in stream_res.text.splitlines()
+                        if line.startswith("data:")
+                    ]
+                    deltas = [e["text"] for e in events if e.get("type") == "delta"]
+                    self.assertEqual("".join(deltas), "TTFT is **176.87 ms** on `g4-standard-48`.")
+                    self.assertNotIn("Internal reasoning", "".join(deltas))
+
+                    done_events = [e for e in events if e.get("type") == "done"]
+                    self.assertEqual(len(done_events), 1)
+                    saved_sigs = [p.get("thoughtSignature") for p in done_events[0]["model_parts"] if p.get("thoughtSignature")]
+                    self.assertIn("sig-abc-123", saved_sigs)
+                    self.assertIn("sig-final-999", saved_sigs)
+
+                    # Verify exact Gemini 4 Hydrogen REST compliance
+                    self.assertEqual(len(captured_requests), 1)
+                    req_rec = captured_requests[0]
+                    self.assertEqual(req_rec["query"], "alt=sse")
+                    self.assertEqual(req_rec["auth"], "Bearer mock-gemini-oauth-token-42")
+                    body = req_rec["body"]
+                    assert isinstance(body, dict)
+                    gen_cfg = body["generationConfig"]
+                    self.assertEqual(gen_cfg["thinkingConfig"]["thinkingLevel"], "MEDIUM")
+                    self.assertNotIn("thinkingBudget", gen_cfg["thinkingConfig"])
+                    self.assertNotIn("temperature", gen_cfg)
+                    self.assertNotIn("topP", gen_cfg)
+                    self.assertNotIn("topK", gen_cfg)
+                    sys_text = body["systemInstruction"]["parts"][0]["text"]
+                    self.assertIn("qwen-g4-run", sys_text)
+                    self.assertIn("176.87", sys_text)
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            t.join(timeout=3.0)
+
+
 if __name__ == "__main__":
     unittest.main()

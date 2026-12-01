@@ -313,35 +313,49 @@
             class="tab-panel panel-body results-tab-body hidden"
             hidden
           >
-            <!-- Run Selector Toolbar -->
-            <div class="runs-selector-section">
-              <div class="runs-selector-header">
-                <div class="runs-selector-title-group">
-                  <h2 class="results-section-heading">Artifact Runs</h2>
-                  <span id="artifacts-folder-caption" class="runtime-meta">artifacts/</span>
-                </div>
-                <div class="runs-selector-actions">
-                  <input
-                    type="search"
-                    id="past-runs-search-input"
-                    class="runs-search-input"
-                    placeholder="Filter by run name, model, dataset, or backend..."
-                    aria-label="Filter past runs"
-                  />
-                  <button type="button" class="btn btn-ghost" id="select-latest-run-btn">
-                    Latest
-                  </button>
-                  <button type="button" class="btn btn-ghost" id="select-all-runs-btn">
-                    Select All
-                  </button>
-                  <button type="button" class="btn btn-ghost" id="clear-runs-selection-btn">
-                    Clear
-                  </button>
-                  <button type="button" class="btn btn-secondary" id="refresh-past-runs-btn">
-                    Refresh
-                  </button>
-                </div>
-              </div>
+            <div id="results-with-chat-layout" class="results-with-chat-layout">
+              <div class="results-main-pane">
+                <!-- Run Selector Toolbar -->
+                <div class="runs-selector-section">
+                  <div class="runs-selector-header">
+                    <div class="runs-selector-title-group">
+                      <h2 class="results-section-heading">Artifact Runs</h2>
+                      <span id="artifacts-folder-caption" class="runtime-meta">artifacts/</span>
+                    </div>
+                    <div class="runs-selector-actions">
+                      <input
+                        type="search"
+                        id="past-runs-search-input"
+                        class="runs-search-input"
+                        placeholder="Filter by run name, model, dataset, or backend..."
+                        aria-label="Filter past runs"
+                      />
+                      <button type="button" class="btn btn-ghost" id="select-latest-run-btn">
+                        Latest
+                      </button>
+                      <button type="button" class="btn btn-ghost" id="select-all-runs-btn">
+                        Select All
+                      </button>
+                      <button type="button" class="btn btn-ghost" id="clear-runs-selection-btn">
+                        Clear
+                      </button>
+                      <button type="button" class="btn btn-secondary" id="refresh-past-runs-btn">
+                        Refresh
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-primary btn-chat-toggle"
+                        id="toggle-gemini-chat-btn"
+                        aria-expanded="false"
+                        aria-controls="gemini-chat-drawer"
+                      >
+                        <svg class="chat-spark-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                          <path d="M10 1.5l1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1-5.1-1.9 5.1-1.9L10 1.5z" />
+                        </svg>
+                        <span>Ask Gemini 4 Hydrogen</span>
+                      </button>
+                    </div>
+                  </div>
 
               <!-- Backend Metadata Filters Accordion (10 backend fields from geap_run_metadata.json) -->
               <div class="backend-filters-accordion" role="region" aria-label="Backend metadata filters">
@@ -475,6 +489,128 @@
                 </div>
                 <div id="comparison-table-wrapper" class="comparison-table-wrapper"></div>
               </div>
+            </div>
+              </div><!-- /.results-main-pane -->
+
+              <!-- Docked Collapsible Gemini 4 Hydrogen Assistant Drawer -->
+              <aside
+                id="gemini-chat-drawer"
+                class="gemini-chat-drawer hidden"
+                aria-label="Gemini 4 Hydrogen Metrics Assistant"
+                hidden
+              >
+                <div class="chat-header">
+                  <div class="chat-title-group">
+                    <span class="chat-title-row">
+                      <svg class="chat-spark-icon accent" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                        <path d="M10 1.5l1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1-5.1-1.9 5.1-1.9L10 1.5z" />
+                      </svg>
+                      <span class="chat-title">Gemini 4 Hydrogen</span>
+                    </span>
+                    <span class="chat-model-badge">gemini-4-hydrogen</span>
+                  </div>
+                  <div class="chat-header-actions">
+                    <select
+                      id="chat-thinking-level-select"
+                      class="compact-select chat-thinking-select"
+                      title="Gemini 4 Hydrogen thinking level"
+                      aria-label="Thinking level"
+                    >
+                      <option value="LOW">Think: LOW</option>
+                      <option value="MEDIUM" selected>Think: MEDIUM</option>
+                      <option value="HIGH">Think: HIGH</option>
+                      <option value="XHIGH">Think: XHIGH</option>
+                    </select>
+                    <button
+                      type="button"
+                      class="chat-icon-btn"
+                      id="chat-settings-toggle-btn"
+                      title="Configure GCP Project & Region"
+                      aria-label="Chat settings"
+                      aria-expanded="false"
+                    >
+                      ⚙
+                    </button>
+                    <button
+                      type="button"
+                      class="chat-icon-btn"
+                      id="chat-clear-btn"
+                      title="Clear conversation"
+                      aria-label="Clear conversation"
+                    >
+                      ↺
+                    </button>
+                    <button
+                      type="button"
+                      class="chat-icon-btn"
+                      id="chat-close-btn"
+                      title="Close assistant"
+                      aria-label="Close assistant"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Collapsible GCP Project & Location Settings -->
+                <div id="chat-settings-panel" class="chat-settings-panel hidden" hidden>
+                  <label class="chat-setting-field" for="chat-project-input">
+                    <span>GCP Project ID</span>
+                    <input
+                      type="text"
+                      id="chat-project-input"
+                      class="mono-input chat-setting-input"
+                      placeholder="Auto-detected or GOOGLE_CLOUD_PROJECT"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                  </label>
+                  <label class="chat-setting-field" for="chat-location-select">
+                    <span>Location</span>
+                    <select id="chat-location-select" class="compact-select">
+                      <option value="global" selected>global</option>
+                      <option value="us">us</option>
+                      <option value="eu">eu</option>
+                    </select>
+                  </label>
+                </div>
+
+                <!-- Live Grounding Context Indicator -->
+                <div class="chat-context-bar">
+                  <span class="chat-context-dot" aria-hidden="true"></span>
+                  <span id="chat-context-summary" class="chat-context-summary">
+                    Grounded in currently displayed runs
+                  </span>
+                </div>
+
+                <!-- Message Thread -->
+                <div id="chat-messages-list" class="chat-messages-list" role="log" aria-live="polite"></div>
+
+                <!-- Contextual Starter Prompts -->
+                <div id="chat-starter-prompts" class="chat-starter-prompts"></div>
+
+                <!-- Composer -->
+                <div class="chat-composer">
+                  <textarea
+                    id="chat-input"
+                    class="chat-input"
+                    rows="2"
+                    placeholder="Ask about latency, throughput, p99 tail, or GPU cost efficiency..."
+                    aria-label="Message Gemini 4 Hydrogen"
+                  ></textarea>
+                  <div class="chat-composer-actions">
+                    <span class="chat-composer-hint">Enter to send · Shift+Enter newline</span>
+                    <div>
+                      <button type="button" class="btn btn-danger hidden" id="chat-stop-btn">
+                        Stop
+                      </button>
+                      <button type="button" class="btn btn-primary" id="chat-send-btn">
+                        Send
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </aside>
             </div>
           </div>
         </section>

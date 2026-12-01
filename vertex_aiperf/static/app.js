@@ -131,6 +131,23 @@ const els = {
   metricCategoryFilters: document.getElementById("metric-category-filters"),
   comparisonTableWrapper: document.getElementById("comparison-table-wrapper"),
   chartTooltip: document.getElementById("chart-tooltip"),
+
+  resultsWithChatLayout: document.getElementById("results-with-chat-layout"),
+  toggleGeminiChatBtn: document.getElementById("toggle-gemini-chat-btn"),
+  geminiChatDrawer: document.getElementById("gemini-chat-drawer"),
+  chatThinkingLevelSelect: document.getElementById("chat-thinking-level-select"),
+  chatSettingsToggleBtn: document.getElementById("chat-settings-toggle-btn"),
+  chatClearBtn: document.getElementById("chat-clear-btn"),
+  chatCloseBtn: document.getElementById("chat-close-btn"),
+  chatSettingsPanel: document.getElementById("chat-settings-panel"),
+  chatProjectInput: document.getElementById("chat-project-input"),
+  chatLocationSelect: document.getElementById("chat-location-select"),
+  chatContextSummary: document.getElementById("chat-context-summary"),
+  chatStarterPrompts: document.getElementById("chat-starter-prompts"),
+  chatMessagesList: document.getElementById("chat-messages-list"),
+  chatInput: document.getElementById("chat-input"),
+  chatSendBtn: document.getElementById("chat-send-btn"),
+  chatStopBtn: document.getElementById("chat-stop-btn"),
 };
 
 let activeTab = "config";
@@ -1373,6 +1390,7 @@ function getFilteredRunsWithMetrics() {
 
 function renderRunSelectorList() {
   populateBackendFilterOptions();
+  updateChatContextSummary();
   const incompleteRuns = pastArtifactRuns.filter((r) => !r.has_metrics);
   const filteredAll = getFilteredArtifactRuns();
   const selectedRuns = getSelectedRunsOrdered();
@@ -2740,6 +2758,7 @@ function renderPastRunsTab() {
       els.resultsEmptySubtitle.textContent =
         "Run an AIPerf benchmark from the Configuration tab (or place exported AIPerf run folders inside artifacts/) to analyze and compare metrics here.";
     }
+    updateChatContextSummary();
     return;
   }
 
@@ -2749,6 +2768,7 @@ function renderPastRunsTab() {
     els.resultsEmptyTitle.textContent = "Select one or more runs above";
     els.resultsEmptySubtitle.textContent =
       "Check a single run for detailed percentile & request-distribution charts, or check multiple runs for side-by-side comparison and Pareto frontier analysis.";
+    updateChatContextSummary();
     return;
   }
 
@@ -2772,6 +2792,7 @@ function renderPastRunsTab() {
   renderKpiStrip(selectedRuns, colorMap, statKey);
   renderChartsSection(selectedRuns, colorMap, statKey);
   renderComparisonTable(selectedRuns, colorMap, statKey);
+  updateChatContextSummary();
 }
 
 function exportComparisonCsv() {
@@ -2918,7 +2939,7 @@ els.baselineRunSelect.addEventListener("change", () => {
 
 els.exportComparisonCsvBtn.addEventListener("click", exportComparisonCsv);
 
-els.metricCategoryFilters.querySelectorAll(".category-pill").forEach((pill) => {
+  els.metricCategoryFilters.querySelectorAll(".category-pill").forEach((pill) => {
   pill.addEventListener("click", () => {
     activeMetricCategory = pill.dataset.category || "all";
     els.metricCategoryFilters.querySelectorAll(".category-pill").forEach((p) => {
@@ -2932,7 +2953,548 @@ els.metricCategoryFilters.querySelectorAll(".category-pill").forEach((pill) => {
         els.comparisonStatSelect.value || "avg"
       );
     }
+    updateChatContextSummary();
   });
+});
+
+/* ============================================================================
+ * Gemini 4 Hydrogen Assistant (Past Runs & Metrics Tab)
+ * ============================================================================ */
+
+let chatHistory = []; // Array of { role: "user"|"model", text: string, parts?: Array, error?: boolean }
+let chatAbortController = null;
+let chatDefaultProject = "";
+
+function formatInlineMarkdown(escapedLine) {
+  let out = escapedLine;
+  out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em>$2</em>");
+  return out;
+}
+
+function renderSafeMarkdown(rawText) {
+  const text = String(rawText ?? "");
+  if (!text) return "";
+
+  // Extract fenced code blocks first so their contents are never mangled
+  const codeBlocks = [];
+  const withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
+    return `\n@@CODEBLOCK_${idx}@@\n`;
+  });
+
+  const lines = withPlaceholders.split(/\r?\n/);
+  const htmlParts = [];
+  let inUl = false;
+  let inOl = false;
+  let tableRows = [];
+
+  const flushLists = () => {
+    if (inUl) {
+      htmlParts.push("</ul>");
+      inUl = false;
+    }
+    if (inOl) {
+      htmlParts.push("</ol>");
+      inOl = false;
+    }
+  };
+
+  const flushTable = () => {
+    if (tableRows.length === 0) return;
+    const parseCells = (row) =>
+      row
+        .trim()
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((c) => formatInlineMarkdown(escapeHtml(c.trim())));
+    const headerCells = parseCells(tableRows[0]);
+    const bodyStart =
+      tableRows.length > 1 && /^\s*\|?[\s:-]+\|/.test(tableRows[1]) ? 2 : 1;
+    const headHtml = `<thead><tr>${headerCells.map((c) => `<th>${c}</th>`).join("")}</tr></thead>`;
+    const bodyHtml = tableRows
+      .slice(bodyStart)
+      .map((r) => `<tr>${parseCells(r).map((c) => `<td>${c}</td>`).join("")}</tr>`)
+      .join("");
+    htmlParts.push(`<div class="chat-md-table-wrap"><table class="chat-md-table">${headHtml}<tbody>${bodyHtml}</tbody></table></div>`);
+    tableRows = [];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const cbMatch = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
+    if (cbMatch) {
+      flushLists();
+      flushTable();
+      htmlParts.push(codeBlocks[Number(cbMatch[1])]);
+      continue;
+    }
+
+    if (trimmed.startsWith("|") && trimmed.includes("|", 1)) {
+      flushLists();
+      tableRows.push(trimmed);
+      continue;
+    }
+    flushTable();
+
+    if (!trimmed) {
+      flushLists();
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^#{1,4}\s+(.*)$/);
+    if (headingMatch) {
+      flushLists();
+      htmlParts.push(`<h4>${formatInlineMarkdown(escapeHtml(headingMatch[1]))}</h4>`);
+      continue;
+    }
+
+    const ulMatch = trimmed.match(/^[-*]\s+(.*)$/);
+    if (ulMatch) {
+      if (inOl) {
+        htmlParts.push("</ol>");
+        inOl = false;
+      }
+      if (!inUl) {
+        htmlParts.push("<ul>");
+        inUl = true;
+      }
+      htmlParts.push(`<li>${formatInlineMarkdown(escapeHtml(ulMatch[1]))}</li>`);
+      continue;
+    }
+
+    const olMatch = trimmed.match(/^\d+\.\s+(.*)$/);
+    if (olMatch) {
+      if (inUl) {
+        htmlParts.push("</ul>");
+        inUl = false;
+      }
+      if (!inOl) {
+        htmlParts.push("<ol>");
+        inOl = true;
+      }
+      htmlParts.push(`<li>${formatInlineMarkdown(escapeHtml(olMatch[1]))}</li>`);
+      continue;
+    }
+
+    flushLists();
+    htmlParts.push(`<p>${formatInlineMarkdown(escapeHtml(trimmed))}</p>`);
+  }
+
+  flushLists();
+  flushTable();
+  return htmlParts.join("");
+}
+
+function resolveChatProjectId() {
+  const manual = (els.chatProjectInput.value || "").trim();
+  if (manual) return manual;
+  if (chatDefaultProject) return chatDefaultProject;
+  if (
+    currentVertexEndpointTarget &&
+    currentVertexEndpointTarget.project &&
+    !currentVertexEndpointTarget.project.toUpperCase().includes("YOUR-") &&
+    !currentVertexEndpointTarget.project.includes("[")
+  ) {
+    return currentVertexEndpointTarget.project;
+  }
+  return "";
+}
+
+function buildDisplayedMetricsContext() {
+  const selectedRuns = getSelectedRunsOrdered();
+  const filteredRuns = getFilteredArtifactRuns();
+  const statKey = els.comparisonStatSelect.value || "avg";
+  const mode =
+    selectedRuns.length === 0
+      ? "overview"
+      : selectedRuns.length === 1
+      ? "single_run"
+      : "multi_run_comparison";
+
+  const activeFiltersObj = {};
+  for (const [k, set] of activeBackendFilters.entries()) {
+    if (set.size > 0) {
+      activeFiltersObj[k] = [...set];
+    }
+  }
+
+  const baselineRun =
+    selectedRuns.length >= 2
+      ? selectedRuns.find((r) => r.run_id === baselineRunId) || selectedRuns[0]
+      : null;
+
+  const serializeRunFull = (run) => {
+    const metricsPayload = (run.metrics || []).map((m) => {
+      const compactStats = {};
+      for (const [sk, sv] of Object.entries(m.stats || {})) {
+        if (sv !== null && sv !== undefined) {
+          compactStats[sk] = sv;
+        }
+      }
+      const item = {
+        tag: m.tag,
+        label: m.label,
+        unit: m.unit,
+        category: m.category,
+        larger_is_better: m.larger_is_better,
+        stats: compactStats,
+      };
+      if (baselineRun && run.run_id !== baselineRun.run_id) {
+        const curVal = getRunStat(run, m.tag, statKey);
+        const baseVal = getRunStat(baselineRun, m.tag, statKey);
+        if (curVal !== null && baseVal !== null && baseVal !== 0) {
+          item.delta_pct_vs_baseline = Number((((curVal - baseVal) / Math.abs(baseVal)) * 100).toFixed(2));
+        }
+      }
+      return item;
+    });
+
+    const payload = {
+      run_id: run.run_id,
+      model: run.model,
+      dataset: run.dataset,
+      endpoint_type: run.endpoint_type,
+      streaming: run.streaming,
+      concurrency: run.concurrency,
+      request_rate: run.request_rate,
+      num_conversations: run.num_conversations,
+      duration_sec: run.duration_sec,
+      timestamp: run.timestamp,
+      backend: run.backend || null,
+      metrics: metricsPayload,
+    };
+
+    const cachedRecords = runRecordsCache.get(run.run_id);
+    if (selectedRuns.length === 1 && cachedRecords && cachedRecords.available) {
+      payload.per_request_records_summary = {
+        total_records: cachedRecords.total_records,
+        sampled_records: cachedRecords.sampled_records,
+        error_count: (cachedRecords.records || []).filter((r) => r.error).length,
+      };
+    }
+    return payload;
+  };
+
+  return {
+    view_mode: mode,
+    active_statistic: statKey,
+    active_metric_category: activeMetricCategory,
+    baseline_run_id: baselineRun ? baselineRun.run_id : null,
+    search_query: (els.pastRunsSearchInput.value || "").trim() || null,
+    active_backend_filters: activeFiltersObj,
+    visible_runs_count: filteredRuns.length,
+    total_runs_count: pastArtifactRuns.length,
+    visible_runs_summary: filteredRuns.slice(0, 25).map((r) => ({
+      run_id: r.run_id,
+      has_metrics: r.has_metrics,
+      selected: selectedArtifactRunIds.has(r.run_id),
+      model: r.model,
+      concurrency: r.concurrency,
+      backend_id: r.backend?.id || null,
+      hourly_cost_usd: r.backend?.hourly_cost_usd ?? null,
+    })),
+    selected_runs: selectedRuns.map(serializeRunFull),
+  };
+}
+
+function updateChatContextSummary() {
+  if (!els.chatContextSummary || !els.chatStarterPrompts) return;
+  const selectedRuns = getSelectedRunsOrdered();
+  const statKey = els.comparisonStatSelect.value || "avg";
+  const filterCount = getActiveBackendFilterCount();
+  const filterSuffix = filterCount > 0 ? ` · ${filterCount} backend filter${filterCount > 1 ? "s" : ""}` : "";
+
+  let starters = [];
+  if (selectedRuns.length === 0) {
+    els.chatContextSummary.textContent = `Overview of ${getFilteredArtifactRuns().length} visible run(s)${filterSuffix}`;
+    starters = [
+      "Summarize the visible runs in artifacts/",
+      "Which runs should I select to compare latency vs. throughput?",
+    ];
+  } else if (selectedRuns.length === 1) {
+    const r = selectedRuns[0];
+    els.chatContextSummary.textContent = `1 run: ${r.run_id} · stat: ${statKey}${filterSuffix}`;
+    starters = [
+      "Summarize this run's key latency & throughput results",
+      "Analyze the p50 vs. p99 tail latency and prefill/decode split",
+      r.backend?.hourly_cost_usd
+        ? "Estimate cost per 1M output tokens on this backend"
+        : "What bottlenecks do these metrics suggest?",
+    ];
+  } else {
+    els.chatContextSummary.textContent = `${selectedRuns.length} runs · ${statKey} · baseline: ${baselineRunId || selectedRuns[0].run_id}${filterSuffix}`;
+    starters = [
+      "Compare the selected runs and explain the main trade-offs",
+      "Which run is best on the latency vs. throughput frontier?",
+      selectedRuns.some((r) => r.backend?.hourly_cost_usd)
+        ? "Compare cost per 1M output tokens across these backends"
+        : "Why does p99 tail latency differ between these runs?",
+    ];
+  }
+
+  if (chatHistory.length === 0) {
+    els.chatStarterPrompts.classList.remove("hidden");
+    els.chatStarterPrompts.innerHTML = starters
+      .map((q) => `<button type="button" class="chat-starter-chip">${escapeHtml(q)}</button>`)
+      .join("");
+    els.chatStarterPrompts.querySelectorAll(".chat-starter-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        els.chatInput.value = btn.textContent;
+        sendChatMessage();
+      });
+    });
+  } else {
+    els.chatStarterPrompts.classList.add("hidden");
+  }
+}
+
+function renderChatMessages(streamingText = null) {
+  if (!els.chatMessagesList) return;
+  if (chatHistory.length === 0 && streamingText === null) {
+    els.chatMessagesList.innerHTML = `
+      <div class="chat-welcome-card">
+        <strong>Ask Gemini 4 Hydrogen</strong> about the runs, charts, backend hardware, and metrics currently displayed on the left. Pick a starter prompt below or type your own question.
+      </div>`;
+    return;
+  }
+
+  const bubbles = chatHistory.map((m) => {
+    const roleCls = m.error ? "assistant error" : m.role === "user" ? "user" : "assistant";
+    const bodyHtml =
+      m.role === "user"
+        ? `<p>${escapeHtml(m.text).replace(/\n/g, "<br/>")}</p>`
+        : renderSafeMarkdown(m.text);
+    return `<div class="chat-message ${roleCls}"><div class="chat-bubble">${bodyHtml}</div></div>`;
+  });
+
+  if (streamingText !== null) {
+    const liveHtml = streamingText
+      ? renderSafeMarkdown(streamingText) + '<span class="chat-streaming-cursor" aria-hidden="true"></span>'
+      : '<span class="chat-streaming-cursor" aria-hidden="true"></span>';
+    bubbles.push(`<div class="chat-message assistant"><div class="chat-bubble">${liveHtml}</div></div>`);
+  }
+
+  els.chatMessagesList.innerHTML = bubbles.join("");
+  els.chatMessagesList.scrollTop = els.chatMessagesList.scrollHeight;
+}
+
+function setChatStreamingUI(isStreaming) {
+  els.chatSendBtn.classList.toggle("hidden", isStreaming);
+  els.chatStopBtn.classList.toggle("hidden", !isStreaming);
+  els.chatInput.disabled = isStreaming;
+}
+
+function stopChatStream() {
+  if (chatAbortController) {
+    chatAbortController.abort();
+    chatAbortController = null;
+  }
+}
+
+async function sendChatMessage() {
+  const userText = (els.chatInput.value || "").trim();
+  if (!userText || chatAbortController) return;
+
+  const projectId = resolveChatProjectId();
+  if (!projectId) {
+    // Open settings drawer so user can type project ID immediately
+    els.chatSettingsPanel.classList.remove("hidden");
+    els.chatSettingsPanel.hidden = false;
+    els.chatSettingsToggleBtn.setAttribute("aria-expanded", "true");
+    chatHistory.push({
+      role: "model",
+      text: "Please enter a **Google Cloud Project ID** in the settings bar above (or set `GOOGLE_CLOUD_PROJECT` in `.env`) so Gemini 4 Hydrogen can route requests through Vertex AI.",
+      error: true,
+    });
+    renderChatMessages();
+    els.chatProjectInput.focus();
+    return;
+  }
+
+  chatHistory.push({ role: "user", text: userText });
+  els.chatInput.value = "";
+  updateChatContextSummary();
+  renderChatMessages("");
+  setChatStreamingUI(true);
+
+  const apiMessages = chatHistory
+    .filter((m) => !m.error)
+    .map((m) =>
+      m.role === "model" && Array.isArray(m.parts) && m.parts.length > 0
+        ? { role: "model", parts: m.parts }
+        : { role: m.role, text: m.text }
+    );
+
+  chatAbortController = new AbortController();
+  let accumulatedText = "";
+  let finalModelParts = null;
+
+  try {
+    const resp = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: chatAbortController.signal,
+      body: JSON.stringify({
+        messages: apiMessages,
+        context: buildDisplayedMetricsContext(),
+        project: projectId,
+        location: els.chatLocationSelect.value || "global",
+        thinking_level: els.chatThinkingLevelSelect.value || "MEDIUM",
+      }),
+    });
+
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const errJson = await resp.json();
+        if (errJson && errJson.detail) detail = errJson.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+
+      for (const rawEvent of chunks) {
+        const dataLine = rawEvent
+          .split("\n")
+          .find((l) => l.startsWith("data:"));
+        if (!dataLine) continue;
+        let payload;
+        try {
+          payload = JSON.parse(dataLine.slice(5).trim());
+        } catch {
+          continue;
+        }
+
+        if (payload.type === "delta" && payload.text) {
+          accumulatedText += payload.text;
+          renderChatMessages(accumulatedText);
+        } else if (payload.type === "done") {
+          if (Array.isArray(payload.model_parts) && payload.model_parts.length > 0) {
+            finalModelParts = payload.model_parts;
+          }
+        } else if (payload.type === "error") {
+          throw new Error(payload.error || "Gemini 4 Hydrogen returned an error.");
+        }
+      }
+    }
+
+    chatHistory.push({
+      role: "model",
+      text: accumulatedText || "(No text returned by Gemini 4 Hydrogen.)",
+      parts: finalModelParts,
+    });
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      if (accumulatedText) {
+        chatHistory.push({ role: "model", text: `${accumulatedText}\n\n*(Stopped)*` });
+      }
+    } else {
+      chatHistory.push({
+        role: "model",
+        text: `**Error:** ${err?.message || "Failed to reach Gemini 4 Hydrogen."}`,
+        error: true,
+      });
+    }
+  } finally {
+    chatAbortController = null;
+    setChatStreamingUI(false);
+    renderChatMessages();
+    els.chatInput.focus();
+  }
+}
+
+function setGeminiChatDrawerOpen(isOpen) {
+  els.resultsWithChatLayout.classList.toggle("chat-open", isOpen);
+  els.geminiChatDrawer.classList.toggle("hidden", !isOpen);
+  els.geminiChatDrawer.hidden = !isOpen;
+  els.toggleGeminiChatBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+  if (isOpen) {
+    updateChatContextSummary();
+    renderChatMessages();
+    els.chatInput.focus();
+  }
+}
+
+async function loadChatConfig() {
+  try {
+    const resp = await fetch("/api/chat/config");
+    if (!resp.ok) return;
+    const cfg = await resp.json();
+    chatDefaultProject = cfg.default_project || "";
+    const savedProj = localStorage.getItem("geap_chat_project") || "";
+    const savedLoc = localStorage.getItem("geap_chat_location") || cfg.default_location || "global";
+    const savedThinking = localStorage.getItem("geap_chat_thinking") || cfg.default_thinking_level || "MEDIUM";
+
+    els.chatProjectInput.value = savedProj || chatDefaultProject;
+    if (["global", "us", "eu"].includes(savedLoc)) {
+      els.chatLocationSelect.value = savedLoc;
+    }
+    if (["LOW", "MEDIUM", "HIGH", "XHIGH"].includes(savedThinking)) {
+      els.chatThinkingLevelSelect.value = savedThinking;
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+els.toggleGeminiChatBtn.addEventListener("click", () => {
+  const nextOpen = els.geminiChatDrawer.classList.contains("hidden");
+  setGeminiChatDrawerOpen(nextOpen);
+});
+
+els.chatCloseBtn.addEventListener("click", () => setGeminiChatDrawerOpen(false));
+
+els.chatSettingsToggleBtn.addEventListener("click", () => {
+  const isHidden = els.chatSettingsPanel.classList.toggle("hidden");
+  els.chatSettingsPanel.hidden = isHidden;
+  els.chatSettingsToggleBtn.setAttribute("aria-expanded", isHidden ? "false" : "true");
+});
+
+els.chatProjectInput.addEventListener("input", () => {
+  const v = els.chatProjectInput.value.trim();
+  if (v) localStorage.setItem("geap_chat_project", v);
+  else localStorage.removeItem("geap_chat_project");
+});
+
+els.chatLocationSelect.addEventListener("change", () => {
+  localStorage.setItem("geap_chat_location", els.chatLocationSelect.value);
+});
+
+els.chatThinkingLevelSelect.addEventListener("change", () => {
+  localStorage.setItem("geap_chat_thinking", els.chatThinkingLevelSelect.value);
+});
+
+els.chatClearBtn.addEventListener("click", () => {
+  stopChatStream();
+  chatHistory = [];
+  updateChatContextSummary();
+  renderChatMessages();
+});
+
+els.chatSendBtn.addEventListener("click", sendChatMessage);
+els.chatStopBtn.addEventListener("click", stopChatStream);
+
+els.chatInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendChatMessage();
+  }
 });
 
 els.googleSigninBtn.addEventListener("click", startBrowserGoogleSignIn);
@@ -3007,6 +3569,7 @@ els.copyLogsBtn.addEventListener("click", () => {
   switchTab("config");
   refreshAuthStatus();
   loadBackendsCatalog();
+  loadChatConfig();
   validateCommand();
   loadPastArtifactRuns(false);
   refreshHistory().then(async () => {

@@ -25,6 +25,13 @@ from vertex_aiperf.command_parser import (
     CommandParseError,
     parse_and_validate_aiperf_command,
 )
+from vertex_aiperf.gemini_chat import (
+    GeminiChatError,
+    get_default_gemini_config,
+    normalize_chat_contents,
+    resolve_gemini_endpoint_url,
+    stream_gemini_chat,
+)
 from vertex_aiperf.results import (
     list_artifact_runs,
     load_run_request_records,
@@ -89,6 +96,28 @@ class StartRunRequest(BaseModel):
     auth_mode: Literal["direct", "proxy"] = Field(
         default="direct",
         description="'direct' injects Bearer token in-memory; 'proxy' auto-refreshes via loopback proxy.",
+    )
+
+
+class ChatStreamRequest(BaseModel):
+    messages: list[dict[str, Any]] = Field(
+        ..., min_length=1, description="Multi-turn chat messages (role + text/parts)."
+    )
+    context: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Snapshot of the currently displayed Past Runs & Metrics UI state.",
+    )
+    project: str | None = Field(
+        default=None,
+        description="Optional GCP Project ID for Vertex AI / GEAP Gemini 4 Hydrogen billing.",
+    )
+    location: Literal["global", "us", "eu"] = Field(
+        default="global",
+        description="Gemini 4 Hydrogen serving region ('global', 'us', or 'eu').",
+    )
+    thinking_level: Literal["LOW", "MEDIUM", "HIGH", "XHIGH"] = Field(
+        default="MEDIUM",
+        description="Gemini 4 Hydrogen thinking level ('LOW', 'MEDIUM', 'HIGH', or 'XHIGH').",
     )
 
 
@@ -553,6 +582,59 @@ def create_app(
             media_type="application/zip",
             headers={
                 "Content-Disposition": f'attachment; filename="{safe_base}.zip"',
+            },
+        )
+
+    @app.get("/api/chat/config")
+    async def api_chat_config() -> dict[str, Any]:
+        return get_default_gemini_config()
+
+    @app.post("/api/chat/stream")
+    async def api_chat_stream(req: ChatStreamRequest) -> StreamingResponse:
+        try:
+            token_provider = await asyncio.to_thread(
+                manager.auth_manager.build_token_provider
+            )
+            access_token, _ = await asyncio.to_thread(token_provider.get_access_token)
+        except GoogleAuthError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+        defaults = get_default_gemini_config()
+        resolved_project = (req.project or "").strip() or (defaults["default_project"] or "")
+        try:
+            resolve_gemini_endpoint_url(
+                project=resolved_project,
+                location=req.location,
+                api_base_url=vertex_api_base_url,
+            )
+            normalize_chat_contents(req.messages)
+        except GeminiChatError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        async def chat_event_generator():
+            try:
+                async for event in stream_gemini_chat(
+                    messages=req.messages,
+                    context=req.context,
+                    access_token=access_token,
+                    project=resolved_project,
+                    location=req.location,
+                    thinking_level=req.thinking_level,
+                    api_base_url=vertex_api_base_url,
+                ):
+                    yield f"data: {json.dumps(event)}\n\n"
+            except GeminiChatError as exc:
+                yield f"data: {json.dumps({'type': 'error', 'error': str(exc)})}\n\n"
+            except Exception as exc:
+                yield f"data: {json.dumps({'type': 'error', 'error': f'Gemini stream error: {exc}'})}\n\n"
+
+        return StreamingResponse(
+            chat_event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
             },
         )
 
