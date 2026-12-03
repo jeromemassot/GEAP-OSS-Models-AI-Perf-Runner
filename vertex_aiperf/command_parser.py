@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from vertex_aiperf import AIPERF_IMPORT_LOCK
+
 VERTEX_PATH_RE = re.compile(
     r"/projects/(?P<project>[^/]+)/locations/(?P<location>[^/]+)/endpoints/(?P<endpoint_id>[^/]+)"
 )
@@ -286,9 +288,10 @@ def parse_and_validate_aiperf_command(
         return result
 
     try:
-        from aiperf.cli import app as aiperf_app
+        with AIPERF_IMPORT_LOCK:
+            from aiperf.cli import app as aiperf_app
 
-        _cmd, bound, _ignored = aiperf_app.parse_args(tokens, exit_on_error=False)
+            _cmd, bound, _ignored = aiperf_app.parse_args(tokens, exit_on_error=False)
     except SystemExit as exc:
         raise CommandParseError(f"AIPerf rejected command arguments (exit {exc.code}).") from exc
     except Exception as exc:
@@ -297,11 +300,12 @@ def parse_and_validate_aiperf_command(
     cli_cfg = bound.kwargs.get("cli_config") if bound and bound.kwargs else None
     if subcommand == "profile" and cli_cfg is not None:
         try:
-            from aiperf.config.flags.resolver import resolve_config
-            from aiperf.config.loader import build_benchmark_plan
+            with AIPERF_IMPORT_LOCK:
+                from aiperf.config.flags.resolver import resolve_config
+                from aiperf.config.loader import build_benchmark_plan
 
-            resolved = resolve_config(cli_cfg, cli_cfg.config_file)
-            build_benchmark_plan(resolved)
+                resolved = resolve_config(cli_cfg, cli_cfg.config_file)
+                build_benchmark_plan(resolved)
         except Exception as exc:
             raise CommandParseError(f"AIPerf configuration error: {exc}") from exc
 

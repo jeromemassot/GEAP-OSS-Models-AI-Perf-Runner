@@ -8,6 +8,7 @@ import html
 import io
 import json
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,6 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from vertex_aiperf import AIPERF_IMPORT_LOCK
 from vertex_aiperf.auth import (
     GOOGLE_SDK_AUTHCODE_REDIRECT_URI,
     GoogleAuthError,
@@ -33,6 +35,7 @@ from vertex_aiperf.gemini_chat import (
     stream_gemini_chat,
 )
 from vertex_aiperf.results import (
+    _load_metric_registry_metadata,
     list_artifact_runs,
     load_run_request_records,
     resolve_artifact_run_dir,
@@ -202,16 +205,35 @@ def _compute_static_asset_version() -> str:
     return digest.hexdigest()[:10]
 
 
+def prewarm_aiperf_imports() -> None:
+    """Import AIPerf modules sequentially once at startup to prevent cross-thread _ModuleLock deadlocks."""
+    with AIPERF_IMPORT_LOCK:
+        try:
+            import aiperf.cli  # noqa: F401
+            import aiperf.config.flags.resolver  # noqa: F401
+            import aiperf.config.loader  # noqa: F401
+        except Exception:
+            pass
+        _load_metric_registry_metadata()
+
+
 def create_app(
     run_manager: RunManager | None = None,
     *,
     vertex_api_base_url: str | None = None,
 ) -> FastAPI:
     manager = run_manager or RunManager()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        prewarm_aiperf_imports()
+        yield
+
     app = FastAPI(
         title="GEAP AIPerf Runner",
         description="Lightweight Google Identity OAuth 2.0 wrapper for running NVIDIA AIPerf against Vertex AI Endpoints.",
         version="0.3.0",
+        lifespan=lifespan,
     )
     app.state.run_manager = manager
 

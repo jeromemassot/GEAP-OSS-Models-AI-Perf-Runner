@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from vertex_aiperf import AIPERF_IMPORT_LOCK
+
 try:
     import orjson
 except ImportError:  # pragma: no cover
@@ -103,10 +105,13 @@ def _load_metric_registry_metadata() -> dict[str, dict[str, Any]]:
     """Extract official human labels and polarity flags from AIPerf's MetricRegistry."""
     meta: dict[str, dict[str, Any]] = {}
     try:
-        from aiperf.common.enums import MetricFlags
-        from aiperf.metrics.metric_registry import MetricRegistry
+        with AIPERF_IMPORT_LOCK:
+            from aiperf.common.enums import MetricFlags
+            from aiperf.metrics.metric_registry import MetricRegistry
 
-        for cls in MetricRegistry.all_classes():
+            all_classes = list(MetricRegistry.all_classes())
+
+        for cls in all_classes:
             tag = getattr(cls, "tag", None)
             if not tag:
                 continue

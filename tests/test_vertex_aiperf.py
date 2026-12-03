@@ -8,6 +8,8 @@ import hashlib
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1163,6 +1165,92 @@ class TestGeminiHydrogenChat(unittest.TestCase):
         finally:
             loop.call_soon_threadsafe(loop.stop)
             t.join(timeout=3.0)
+
+
+class TestAIPerfConcurrentImportSafety(unittest.TestCase):
+    """Regression tests ensuring cold-start concurrent AIPerf imports never deadlock."""
+
+    def test_concurrent_cold_start_imports_do_not_deadlock(self) -> None:
+        script = (
+            "import sys, threading\n"
+            "from vertex_aiperf.command_parser import parse_and_validate_aiperf_command\n"
+            "from vertex_aiperf.results import _load_metric_registry_metadata\n"
+            "assert 'aiperf' not in sys.modules\n"
+            "barrier = threading.Barrier(2)\n"
+            "errors = []\n"
+            "results = {}\n"
+            "def run_cmd():\n"
+            "    try:\n"
+            "        barrier.wait(timeout=10)\n"
+            "        parsed = parse_and_validate_aiperf_command(\n"
+            "            'aiperf profile --model Qwen/Qwen3.5-9B --url http://localhost:8000 --endpoint-type chat'\n"
+            "        )\n"
+            "        results['cmd'] = parsed.models\n"
+            "    except Exception as exc:\n"
+            "        errors.append(f'cmd: {type(exc).__name__}: {exc}')\n"
+            "def run_meta():\n"
+            "    try:\n"
+            "        barrier.wait(timeout=10)\n"
+            "        meta = _load_metric_registry_metadata()\n"
+            "        results['meta_count'] = len(meta)\n"
+            "    except Exception as exc:\n"
+            "        errors.append(f'meta: {type(exc).__name__}: {exc}')\n"
+            "t1 = threading.Thread(target=run_cmd)\n"
+            "t2 = threading.Thread(target=run_meta)\n"
+            "t1.start(); t2.start()\n"
+            "t1.join(timeout=30); t2.join(timeout=30)\n"
+            "assert not t1.is_alive() and not t2.is_alive(), 'Worker threads timed out'\n"
+            "assert not errors, f'Concurrent import errors: {errors}'\n"
+            "assert results.get('cmd') == ['Qwen/Qwen3.5-9B'], results\n"
+            "assert results.get('meta_count', 0) > 0, results\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Cold-start concurrent import test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+
+    def test_fastapi_lifespan_prewarms_aiperf_modules(self) -> None:
+        script = (
+            "import sys, tempfile\n"
+            "from pathlib import Path\n"
+            "from fastapi.testclient import TestClient\n"
+            "from vertex_aiperf.auth import GoogleAuthManager\n"
+            "from vertex_aiperf.runner import RunManager\n"
+            "from vertex_aiperf.server import create_app\n"
+            "assert 'aiperf' not in sys.modules\n"
+            "with tempfile.TemporaryDirectory() as tmpdir:\n"
+            "    mgr = RunManager(base_runs_dir=Path(tmpdir), auth_manager=GoogleAuthManager(persist_session=False))\n"
+            "    app = create_app(mgr)\n"
+            "    with TestClient(app):\n"
+            "        for mod in (\n"
+            "            'aiperf.cli',\n"
+            "            'aiperf.config.config',\n"
+            "            'aiperf.config.flags.resolver',\n"
+            "            'aiperf.config.loader',\n"
+            "            'aiperf.metrics.metric_registry',\n"
+            "        ):\n"
+            "            assert mod in sys.modules, f'Missing prewarmed module: {mod}'\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Lifespan prewarm test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
 
 
 if __name__ == "__main__":
