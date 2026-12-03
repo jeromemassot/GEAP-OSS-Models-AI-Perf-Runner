@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from vertex_aiperf import AIPERF_IMPORT_LOCK
+from vertex_aiperf import AIPERF_IMPORT_LOCK, __version__
 from vertex_aiperf.auth import (
     GOOGLE_SDK_AUTHCODE_REDIRECT_URI,
     GoogleAuthError,
@@ -232,7 +232,7 @@ def create_app(
     app = FastAPI(
         title="GEAP AIPerf Runner",
         description="Lightweight Google Identity OAuth 2.0 wrapper for running NVIDIA AIPerf against Vertex AI Endpoints.",
-        version="0.3.0",
+        version=__version__,
         lifespan=lifespan,
     )
     app.state.run_manager = manager

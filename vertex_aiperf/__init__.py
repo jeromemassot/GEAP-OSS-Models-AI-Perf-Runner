@@ -2,7 +2,7 @@
 
 import threading
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 # Shared lock serializing lazy `aiperf.*` imports across worker threads to prevent
 # Python `_ModuleLock('aiperf.config.config')` deadlocks during cold-start requests.
